@@ -12,6 +12,19 @@ from .dataset import (
     steps_to_dataframe,
     validate_feature_cols,
 )
+from .models import (
+    RecurrentGRU,
+    SingleStepMLP,
+    WindowMLP,
+    build_model,
+    count_parameters,
+)
+from .onnx_export import (
+    NormalizedEstimatorWrapper,
+    OnnxEstimator,
+    export_to_onnx,
+    verify_onnx_parity,
+)
 from .pid import (
     WheelPIDController,
     angle_diff_deg,
@@ -19,6 +32,7 @@ from .pid import (
     integrate_angle_deg,
     quantize_angle_deg,
 )
+from .train import TrainConfig, TrainResult, run_benchmark, train_single_model
 from .types import DriveProfile, EncoderFaultType, RoverConfig, WheelTelemetryStep
 
 __all__ = [
@@ -28,17 +42,30 @@ __all__ = [
     "DriveProfile",
     "EncoderFaultType",
     "FeatureNormalizer",
+    "NormalizedEstimatorWrapper",
+    "OnnxEstimator",
+    "RecurrentGRU",
     "RoverConfig",
     "SequenceDataset",
+    "SingleStepMLP",
     "StepDataset",
+    "TrainConfig",
+    "TrainResult",
     "WheelPIDController",
     "WheelTelemetryStep",
+    "WindowMLP",
     "angle_diff_deg",
     "angle_diff_radps",
+    "build_model",
+    "count_parameters",
+    "export_to_onnx",
     "generate_and_save_dataset",
     "integrate_angle_deg",
     "load_clean_dataframe",
     "quantize_angle_deg",
+    "run_benchmark",
     "steps_to_dataframe",
+    "train_single_model",
     "validate_feature_cols",
+    "verify_onnx_parity",
 ]
