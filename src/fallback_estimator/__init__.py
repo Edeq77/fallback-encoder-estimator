@@ -1,4 +1,4 @@
-"""Fallback wheel encoder estimator package for KNR Rover Team."""
+"""Fallback wheel encoder estimator for a 4-wheel skid-steer rover."""
 
 from .dataset import (
     FEATURE_SETS,
