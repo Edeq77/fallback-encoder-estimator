@@ -1,0 +1,30 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Generated datasets, trained weights, ONNX exports, and experiment outputs
+data/
+outputs/
+*.csv
+*.parquet
+*.pt
+*.pth
+*.onnx
+*.ckpt
+
+# Environment & OS/IDE files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
