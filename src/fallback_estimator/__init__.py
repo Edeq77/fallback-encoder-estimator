@@ -34,6 +34,14 @@ from .pid import (
 )
 from .train import TrainConfig, TrainResult, run_benchmark, train_single_model
 from .types import DriveProfile, EncoderFaultType, RoverConfig, WheelTelemetryStep
+from .visualize import (
+    generate_all_plots,
+    make_online_estimator_fn,
+    plot_benchmark_and_learning_curves,
+    plot_closed_loop_pid_recovery,
+    plot_quantization_and_noise,
+    plot_wheel_estimation_comparison,
+)
 
 __all__ = [
     "FEATURE_SETS",
@@ -59,9 +67,15 @@ __all__ = [
     "build_model",
     "count_parameters",
     "export_to_onnx",
+    "generate_all_plots",
     "generate_and_save_dataset",
     "integrate_angle_deg",
     "load_clean_dataframe",
+    "make_online_estimator_fn",
+    "plot_benchmark_and_learning_curves",
+    "plot_closed_loop_pid_recovery",
+    "plot_quantization_and_noise",
+    "plot_wheel_estimation_comparison",
     "quantize_angle_deg",
     "run_benchmark",
     "steps_to_dataframe",
