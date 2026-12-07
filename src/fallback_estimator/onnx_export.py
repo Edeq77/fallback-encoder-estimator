@@ -67,7 +67,7 @@ def export_to_onnx(
         (dummy,),
         str(out_path),
         input_names=["features"],
-        output_names=["omega_rr_radps"],
+        output_names=["delta_angle_rr_deg"],
         dynamic_shapes={"x": {0: torch.export.Dim.DYNAMIC}},
         dynamo=True,
         external_data=False,
@@ -102,7 +102,7 @@ def verify_onnx_parity(
     atol: float = 1e-4,
 ) -> float:
     """Verify PyTorch wrapper and onnxruntime outputs match on full and single-sample batches."""
-    arr = np.asarray(sample_raw_x, dtype=np.float32)
+    arr = np.array(sample_raw_x, dtype=np.float32, copy=True)
     if arr.shape[0] < 1:
         raise ValueError("sample_raw_x must contain at least 1 sample")
 

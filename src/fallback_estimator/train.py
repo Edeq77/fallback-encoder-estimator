@@ -103,7 +103,7 @@ def evaluate_copy_baseline(test_df: pd.DataFrame, window_size: int = 16) -> dict
     aligned = filter_aligned_rows(test_df, window_size=window_size)
     if len(aligned) == 0:
         raise ValueError("No aligned test rows available for baseline evaluation")
-    err = aligned["meas_w_fr"].to_numpy(dtype=np.float64) - aligned[TARGET_COL].to_numpy(
+    err = aligned["meas_delta_angle_fr_deg"].to_numpy(dtype=np.float64) - aligned[TARGET_COL].to_numpy(
         dtype=np.float64
     )
     return {
@@ -174,7 +174,7 @@ def _evaluate_tensor_metrics(
     normalizer: FeatureNormalizer,
     batch_size: int = 2048,
 ) -> tuple[float, float, float]:
-    """Compute physical RMSE, MAE, and MaxError in rad/s on pre-staged tensors."""
+    """Compute physical RMSE, MAE, and MaxError in deg/step on pre-staged tensors."""
     model.eval()
     preds_list: list[np.ndarray] = []
     n_samples = int(x_dev.shape[0])
@@ -421,6 +421,8 @@ def run_benchmark(
     meta = {
         "model_name": best_result.model_name,
         "feature_set": best_result.feature_set,
+        "target_col": TARGET_COL,
+        "target_unit": "deg/step",
         "window_size": cfg.window_size,
         "params": best_result.params,
         "best_epoch": best_result.best_epoch,

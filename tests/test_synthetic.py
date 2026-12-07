@@ -112,7 +112,9 @@ def test_step_zero_uses_quantized_velocity() -> None:
     )
     step0 = steps[0]
     for i in range(4):
+        expected_delta = angle_diff_deg(0.0, step0.quantized_angle_deg[i])
         expected_w = angle_diff_radps(0.0, step0.quantized_angle_deg[i], cfg.dt_s)
+        assert math.isclose(step0.measured_delta_angle_deg[i], expected_delta, abs_tol=1e-9)
         assert math.isclose(step0.measured_wheel_radps[i], expected_w, abs_tol=1e-9)
 
 
@@ -166,3 +168,15 @@ def test_closed_loop_pid_recovery_with_fallback_estimator() -> None:
     assert mae_healthy < 1.0
     assert mae_blind > mae_healthy + 2.0
     assert mae_recovered < mae_blind * 0.4
+
+
+def test_rover_config_validates_sensor_parameters() -> None:
+    cfg_zero_noise = RoverConfig(encoder_bits=12, angle_noise_deg=0.0)
+    assert cfg_zero_noise.angle_noise_deg == 0.0
+
+    with pytest.raises(ValueError):
+        RoverConfig(encoder_bits=0)
+    with pytest.raises(ValueError):
+        RoverConfig(angle_noise_deg=-0.1)
+    with pytest.raises(ValueError):
+        RoverConfig(motor_tau_wheels_s=(0.1, 0.1, 0.1))

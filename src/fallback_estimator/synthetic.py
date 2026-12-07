@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import Literal
 
@@ -9,7 +10,7 @@ import numpy as np
 
 from .pid import (
     WheelPIDController,
-    angle_diff_radps,
+    angle_diff_deg,
     integrate_angle_deg,
     quantize_angle_deg,
 )
@@ -156,33 +157,42 @@ def _generate_load_disturbances(
 def _apply_sensor_fault(
     meas_w: np.ndarray,
     quant_angles: np.ndarray,
+    meas_delta_deg: np.ndarray,
     fault_wheel_idx: int,
     fault_type: EncoderFaultType,
+    dt_s: float,
     frozen_w: float | None,
     frozen_angle: float | None,
+    frozen_delta: float | None,
     encoder_bits: int = 12,
-) -> tuple[float | None, float | None]:
-    """Inject sensor fault onto measured velocity and quantized angle for one wheel."""
+) -> tuple[float | None, float | None, float | None]:
+    """Inject sensor fault onto measured velocity, quantized angle, and angle delta for one wheel."""
     if fault_type == EncoderFaultType.STUCK_ZERO:
         meas_w[fault_wheel_idx] = 0.0
         quant_angles[fault_wheel_idx] = 0.0
+        meas_delta_deg[fault_wheel_idx] = 0.0
     elif fault_type == EncoderFaultType.FROZEN:
         if frozen_w is None:
             frozen_w = float(meas_w[fault_wheel_idx])
         if frozen_angle is None:
             frozen_angle = float(quant_angles[fault_wheel_idx])
+        if frozen_delta is None:
+            frozen_delta = float(meas_delta_deg[fault_wheel_idx])
         meas_w[fault_wheel_idx] = frozen_w
         quant_angles[fault_wheel_idx] = frozen_angle
+        meas_delta_deg[fault_wheel_idx] = frozen_delta
     elif fault_type == EncoderFaultType.DROPOUT:
         meas_w[fault_wheel_idx] = float("nan")
         quant_angles[fault_wheel_idx] = float("nan")
+        meas_delta_deg[fault_wheel_idx] = float("nan")
     elif fault_type == EncoderFaultType.BIAS:
         meas_w[fault_wheel_idx] += 2.5
+        meas_delta_deg[fault_wheel_idx] += math.degrees(2.5 * dt_s)
         quant_angles[fault_wheel_idx] = quantize_angle_deg(
             float(quant_angles[fault_wheel_idx]) + 45.0,
             encoder_bits,
         )
-    return frozen_w, frozen_angle
+    return frozen_w, frozen_angle, frozen_delta
 
 
 def _run_simulation_core(
@@ -235,6 +245,7 @@ def _run_simulation_core(
 
     frozen_w: float | None = None
     frozen_angle: float | None = None
+    frozen_delta: float | None = None
     steps: list[WheelTelemetryStep] = []
 
     for k in range(n_steps):
@@ -242,6 +253,7 @@ def _run_simulation_core(
         cmd_v = float(cmd_v_arr[k])
         cmd_w = float(cmd_w_arr[k])
         targets = np.array(cmd_vel_to_wheel_radps(cmd_v, cmd_w, config), dtype=np.float64)
+        target_delta_deg = np.degrees(targets * dt_s)
 
         fault_active = (
             fault_wheel_idx is not None
@@ -273,7 +285,8 @@ def _run_simulation_core(
             wheel_state[i] += alpha_i * (drive_target - wheel_state[i])
             true_angles[i] = integrate_angle_deg(true_angles[i], float(wheel_state[i]), dt_s)
 
-        # Quantized encoder measurement and velocity differentiation across 0/360 wrap.
+        # Quantized encoder measurement and circular angle-increment differentiation across 0/360 wrap.
+        true_delta_deg = np.degrees(wheel_state * dt_s)
         healthy_quant_angles = np.array(
             [
                 quantize_angle_deg(float(true_angles[i] + angle_noise_seq[k, i]), encoder_bits)
@@ -281,36 +294,40 @@ def _run_simulation_core(
             ],
             dtype=np.float64,
         )
-        healthy_meas_w = np.array(
+        healthy_meas_delta_deg = np.array(
             [
-                angle_diff_radps(
+                angle_diff_deg(
                     float(prev_healthy_quant_angles[i]),
                     float(healthy_quant_angles[i]),
-                    dt_s,
                 )
                 for i in range(4)
             ],
             dtype=np.float64,
         )
+        healthy_meas_w = np.radians(healthy_meas_delta_deg) / dt_s
 
         prev_healthy_quant_angles = healthy_quant_angles.copy()
         prev_healthy_meas_w = healthy_meas_w.copy()
 
         meas_w = healthy_meas_w.copy()
         quant_angles = healthy_quant_angles.copy()
+        meas_delta_deg = healthy_meas_delta_deg.copy()
         active_fault = EncoderFaultType.NONE
         active_idx: int | None = None
 
         if fault_active and fault_wheel_idx is not None and closed_loop_mode != "healthy":
             active_fault = fault_type
             active_idx = fault_wheel_idx
-            frozen_w, frozen_angle = _apply_sensor_fault(
+            frozen_w, frozen_angle, frozen_delta = _apply_sensor_fault(
                 meas_w=meas_w,
                 quant_angles=quant_angles,
+                meas_delta_deg=meas_delta_deg,
                 fault_wheel_idx=fault_wheel_idx,
                 fault_type=fault_type,
+                dt_s=dt_s,
                 frozen_w=frozen_w,
                 frozen_angle=frozen_angle,
+                frozen_delta=frozen_delta,
                 encoder_bits=encoder_bits,
             )
 
@@ -331,6 +348,9 @@ def _run_simulation_core(
                 measured_wheel_radps=tuple(float(x) for x in meas_w),
                 true_angle_deg=tuple(float(x) for x in true_angles),
                 quantized_angle_deg=tuple(float(x) for x in quant_angles),
+                target_delta_angle_deg=tuple(float(x) for x in target_delta_deg),
+                true_delta_angle_deg=tuple(float(x) for x in true_delta_deg),
+                measured_delta_angle_deg=tuple(float(x) for x in meas_delta_deg),
                 pid_outputs=tuple(float(x) for x in pid_u),
                 imu_yaw_rps=imu_yaw,
                 faulty_wheel_idx=active_idx,

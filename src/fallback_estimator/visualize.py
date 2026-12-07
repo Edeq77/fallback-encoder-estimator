@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from torch import nn
 from .dataset import FeatureNormalizer
 from .models import build_model
 from .onnx_export import NormalizedEstimatorWrapper
-from .pid import angle_diff_radps, integrate_angle_deg, quantize_angle_deg
+from .pid import angle_diff_deg, quantize_angle_deg
 from .synthetic import generate_synthetic_run, simulate_closed_loop_fault
 from .types import DriveProfile, EncoderFaultType, RoverConfig, WheelTelemetryStep
 
@@ -36,6 +37,9 @@ _DARK = "#1F2937"
 _GRAY = "#6B7280"
 
 _FEATURE_EXTRACTORS: dict[str, Callable[[WheelTelemetryStep], float]] = {
+    "meas_delta_angle_fl_deg": lambda s: s.measured_delta_angle_deg[0],
+    "meas_delta_angle_fr_deg": lambda s: s.measured_delta_angle_deg[1],
+    "meas_delta_angle_rl_deg": lambda s: s.measured_delta_angle_deg[2],
     "meas_w_fl": lambda s: s.measured_wheel_radps[0],
     "meas_w_fr": lambda s: s.measured_wheel_radps[1],
     "meas_w_rl": lambda s: s.measured_wheel_radps[2],
@@ -44,6 +48,7 @@ _FEATURE_EXTRACTORS: dict[str, Callable[[WheelTelemetryStep], float]] = {
     "pid_u_fl": lambda s: s.pid_outputs[0],
     "pid_u_fr": lambda s: s.pid_outputs[1],
     "pid_u_rl": lambda s: s.pid_outputs[2],
+    "target_delta_angle_rr_deg": lambda s: s.target_delta_angle_deg[3],
     "target_w_rr": lambda s: s.target_wheel_radps[3],
 }
 
@@ -94,10 +99,13 @@ def make_online_estimator_fn(
     model: nn.Module,
     normalizer: FeatureNormalizer,
     window_size: int = 16,
+    dt_s: float = 0.02,
 ) -> Callable[[Sequence[WheelTelemetryStep]], float]:
-    """Create a causal online estimator callback for closed-loop PID simulation."""
+    """Create a causal online estimator callback returning rad/s for closed-loop PID simulation."""
     if window_size < 1:
         raise ValueError("window_size must be >= 1")
+    if dt_s <= 0.0:
+        raise ValueError("dt_s must be > 0")
 
     cpu_model = copy.deepcopy(model).cpu().eval()
     wrapper = NormalizedEstimatorWrapper(cpu_model, normalizer).eval()
@@ -121,7 +129,8 @@ def make_online_estimator_fn(
 
         with torch.no_grad():
             pred = wrapper(x_tensor).numpy()
-        return float(pred[0, 0])
+        pred_delta_deg = float(pred[0, 0])
+        return float(math.radians(pred_delta_deg) / dt_s)
 
     return _estimate
 
@@ -166,18 +175,17 @@ def _quantized_series_from_true_angles(
     true_angles: np.ndarray,
     noise_deg: np.ndarray,
     bits: int,
-    dt_s: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     q_angles = np.array(
         [quantize_angle_deg(float(a + n), bits=bits) for a, n in zip(true_angles, noise_deg, strict=True)],
         dtype=np.float64,
     )
-    meas_w = np.zeros_like(q_angles)
+    meas_delta = np.zeros_like(q_angles)
     prev = 0.0
     for idx, curr in enumerate(q_angles):
-        meas_w[idx] = angle_diff_radps(prev, float(curr), dt_s)
+        meas_delta[idx] = angle_diff_deg(prev, float(curr))
         prev = float(curr)
-    return q_angles, meas_w
+    return q_angles, meas_delta
 
 
 def plot_quantization_and_noise(
@@ -186,7 +194,7 @@ def plot_quantization_and_noise(
     seed: int = 42,
     dpi: int = 300,
 ) -> Path:
-    """Plot continuous angle/speed vs 8-bit and 12-bit encoder quantization and noise."""
+    """Plot continuous angle/delta vs 8-bit and 12-bit encoder quantization and noise."""
     cfg = config or RoverConfig()
     steps = generate_synthetic_run(
         duration_s=8.0,
@@ -197,16 +205,16 @@ def plot_quantization_and_noise(
     )
     t = np.array([s.t_s for s in steps], dtype=np.float64)
     true_ang = np.array([s.true_angle_deg[3] for s in steps], dtype=np.float64)
-    true_w = np.array([s.true_wheel_radps[3] for s in steps], dtype=np.float64)
+    true_delta = np.array([s.true_delta_angle_deg[3] for s in steps], dtype=np.float64)
 
     rng = np.random.default_rng(seed + 1000)
     noise = rng.normal(0.0, cfg.angle_noise_deg, size=len(steps))
 
-    q8_ang, w8 = _quantized_series_from_true_angles(true_ang, noise, bits=8, dt_s=cfg.dt_s)
-    q12_ang, w12 = _quantized_series_from_true_angles(true_ang, noise, bits=12, dt_s=cfg.dt_s)
+    q8_ang, d8 = _quantized_series_from_true_angles(true_ang, noise, bits=8)
+    q12_ang, d12 = _quantized_series_from_true_angles(true_ang, noise, bits=12)
 
-    err8 = w8 - true_w
-    err12 = w12 - true_w
+    err8 = d8 - true_delta
+    err12 = d12 - true_delta
     rmse8 = float(np.sqrt(np.mean(err8 * err8)))
     rmse12 = float(np.sqrt(np.mean(err12 * err12)))
 
@@ -241,29 +249,29 @@ def plot_quantization_and_noise(
     ax.legend(loc="upper right", fontsize=8.5, frameon=True)
     _style_axes(ax)
 
-    # Panel (1, 0): Velocity staircases
+    # Panel (1, 0): Angle increment staircases per step
     ax = axes[1, 0]
-    ax.step(t, w8, where="post", color=_VERMILION, linewidth=1.2, alpha=0.8, label="8 bitów (skok ~1.23 rad/s)")
-    ax.step(t, w12, where="post", color=_BLUE, linewidth=1.3, alpha=0.9, label="12 bitów (skok ~0.08 rad/s)")
-    ax.plot(t, true_w, color=_DARK, linewidth=1.7, label="Prędkość prawdziwa")
-    ax.set_title("Prędkość obrotowa wyznaczona z przyrostu kąta")
+    ax.step(t, d8, where="post", color=_VERMILION, linewidth=1.2, alpha=0.8, label="8 bitów (skok 1.41 deg)")
+    ax.step(t, d12, where="post", color=_BLUE, linewidth=1.3, alpha=0.9, label="12 bitów (skok 0.09 deg)")
+    ax.plot(t, true_delta, color=_DARK, linewidth=1.7, label="Przyrost prawdziwy")
+    ax.set_title("Przyrost kąta na krok (50 Hz)")
     ax.set_xlabel("Czas [s]")
-    ax.set_ylabel("Prędkość RR [rad/s]")
+    ax.set_ylabel("Przyrost kąta RR [deg/krok]")
     ax.legend(loc="lower right", fontsize=8.5, frameon=True)
     _style_axes(ax)
 
-    # Panel (1, 1): Velocity measurement error
+    # Panel (1, 1): Angle increment measurement error
     ax = axes[1, 1]
-    ax.plot(t, err8, color=_VERMILION, linewidth=1.1, alpha=0.8, label=f"8 bitów (RMSE = {rmse8:.3f} rad/s)")
-    ax.plot(t, err12, color=_BLUE, linewidth=1.2, alpha=0.95, label=f"12 bitów (RMSE = {rmse12:.3f} rad/s)")
+    ax.plot(t, err8, color=_VERMILION, linewidth=1.1, alpha=0.8, label=f"8 bitów (RMSE = {rmse8:.3f} deg)")
+    ax.plot(t, err12, color=_BLUE, linewidth=1.2, alpha=0.95, label=f"12 bitów (RMSE = {rmse12:.3f} deg)")
     ax.axhline(0.0, color=_DARK, linewidth=0.9, linestyle=":")
-    ax.set_title("Błąd pomiaru prędkości (kwantyzacja + szum)")
+    ax.set_title("Błąd pomiaru przyrostu kąta (kwantyzacja + szum)")
     ax.set_xlabel("Czas [s]")
-    ax.set_ylabel("Błąd [rad/s]")
+    ax.set_ylabel("Błąd [deg/krok]")
     ax.legend(loc="upper right", fontsize=8.5, frameon=True)
     _style_axes(ax)
 
-    fig.suptitle("Wpływ rozdzielczości bitowej enkodera na pomiar kąta i prędkości", fontsize=13, fontweight="bold")
+    fig.suptitle("Wpływ rozdzielczości bitowej enkodera na pomiar kąta i przyrostu", fontsize=13, fontweight="bold")
     return _save_figure(fig, output_path, dpi)
 
 
@@ -278,7 +286,7 @@ def plot_wheel_estimation_comparison(
     seed: int = 77,
     dpi: int = 300,
 ) -> Path:
-    """Plot 4 wheel speeds, RR velocity/angle reconstruction, and error vs baseline."""
+    """Plot reconstructed 0-360 deg RR angle, 4 wheel angle increments, and error vs baseline."""
     cfg = config or RoverConfig()
     steps = generate_synthetic_run(
         duration_s=10.0,
@@ -291,36 +299,50 @@ def plot_wheel_estimation_comparison(
     )
 
     t = np.array([s.t_s for s in steps], dtype=np.float64)
-    w_fl = np.array([s.measured_wheel_radps[0] for s in steps], dtype=np.float64)
-    w_fr = np.array([s.measured_wheel_radps[1] for s in steps], dtype=np.float64)
-    w_rl = np.array([s.measured_wheel_radps[2] for s in steps], dtype=np.float64)
-    w_rr_meas = np.array([s.measured_wheel_radps[3] for s in steps], dtype=np.float64)
-    w_rr_true = np.array([s.true_wheel_radps[3] for s in steps], dtype=np.float64)
+    d_fl = np.array([s.measured_delta_angle_deg[0] for s in steps], dtype=np.float64)
+    d_fr = np.array([s.measured_delta_angle_deg[1] for s in steps], dtype=np.float64)
+    d_rl = np.array([s.measured_delta_angle_deg[2] for s in steps], dtype=np.float64)
+    d_rr_meas = np.array([s.measured_delta_angle_deg[3] for s in steps], dtype=np.float64)
+    d_rr_true = np.array([s.true_delta_angle_deg[3] for s in steps], dtype=np.float64)
 
     ang_rr_true = np.array([s.true_angle_deg[3] for s in steps], dtype=np.float64)
     ang_rr_meas = np.array([s.quantized_angle_deg[3] for s in steps], dtype=np.float64)
 
-    est_w_rr = _predict_episode_rr(steps, model, normalizer, window_size=window_size)
+    est_d_rr = _predict_episode_rr(steps, model, normalizer, window_size=window_size)
 
-    # Reconstruct RR angle from last healthy quantized reading before fault_start_s
+    # Reconstruct RR angle by modulo accumulation from last healthy quantized reading before fault_start_s
     fault_idx = int(np.argmax(t >= fault_start_s))
     est_ang_rr = np.full(len(steps), np.nan, dtype=np.float64)
+    ang_mae: float | None = None
+    ang_rmse: float | None = None
     if fault_idx > 0:
         curr_ang = float(ang_rr_meas[fault_idx - 1])
         est_ang_rr[fault_idx - 1] = curr_ang
         for k in range(fault_idx, len(steps)):
-            w_val = est_w_rr[k] if np.isfinite(est_w_rr[k]) else float(w_fr[k])
-            curr_ang = integrate_angle_deg(curr_ang, float(w_val), cfg.dt_s)
+            d_val = est_d_rr[k] if np.isfinite(est_d_rr[k]) else float(d_fr[k])
+            curr_ang = (curr_ang + float(d_val)) % 360.0
             est_ang_rr[k] = curr_ang
 
-    post_mask = (t >= fault_start_s) & np.isfinite(est_w_rr)
-    model_err = est_w_rr - w_rr_true
-    base_err = w_fr - w_rr_true
+        ang_errs = np.array(
+            [
+                angle_diff_deg(float(ang_rr_true[k]), float(est_ang_rr[k]))
+                for k in range(fault_idx, len(steps))
+            ],
+            dtype=np.float64,
+        )
+        if len(ang_errs) > 0:
+            ang_mae = float(np.mean(np.abs(ang_errs)))
+            ang_rmse = float(np.sqrt(np.mean(ang_errs * ang_errs)))
+
+    post_mask = (t >= fault_start_s) & np.isfinite(est_d_rr)
+    model_err = est_d_rr - d_rr_true
+    base_err = d_fr - d_rr_true
 
     model_rmse = float(np.sqrt(np.mean(model_err[post_mask] ** 2)))
     model_mae = float(np.mean(np.abs(model_err[post_mask])))
     base_rmse = float(np.sqrt(np.mean(base_err[post_mask] ** 2)))
     base_mae = float(np.mean(np.abs(base_err[post_mask])))
+    lsb_12 = 360.0 / (1 << cfg.encoder_bits)
 
     fig, axes = plt.subplots(3, 1, figsize=(12.0, 9.5), sharex=True, constrained_layout=True)
 
@@ -329,45 +351,61 @@ def plot_wheel_estimation_comparison(
         ax.axvline(fault_start_s, color=_VERMILION, linestyle="--", linewidth=1.2)
         _style_axes(ax)
 
-    # Panel 1: Speeds
+    # Panel 1 (TOP): Reconstructed 0-360 deg angle
     ax = axes[0]
-    ax.plot(t, w_fl, color=_SKY, linewidth=1.0, alpha=0.45, label="FL (sprawny)")
-    ax.plot(t, w_fr, color=_ORANGE, linewidth=1.1, alpha=0.55, label="FR (sprawny)")
-    ax.plot(t, w_rl, color=_PURPLE, linewidth=1.0, alpha=0.45, label="RL (sprawny)")
-    ax.plot(t, w_rr_meas, color=_VERMILION, linewidth=1.5, linestyle=":", label="RR uszkodzony enkoder")
-    ax.plot(t, w_rr_true, color=_DARK, linewidth=2.2, label="RR prawdziwa")
-    ax.plot(t, est_w_rr, color=_GREEN, linewidth=1.9, linestyle="--", label="RR estymowana (model)")
-    ax.set_ylabel("Prędkość [rad/s]")
-    ax.set_title("Przebieg 4 kół i estymacja prędkości uszkodzonego enkodera RR")
-    ax.legend(loc="lower left", ncol=3, fontsize=8.5, frameon=True)
-
-    # Panel 2: Angles 0-360 deg
-    ax = axes[1]
     t_true, a_true = _break_angle_wraps(t, ang_rr_true)
     t_meas, a_meas = _break_angle_wraps(t, ang_rr_meas)
     t_est, a_est = _break_angle_wraps(t, est_ang_rr)
     ax.plot(t_meas, a_meas, color=_VERMILION, linewidth=1.4, linestyle=":", label="RR odczyt enkodera")
     ax.plot(t_true, a_true, color=_DARK, linewidth=2.0, label="RR kąt prawdziwy")
-    ax.plot(t_est, a_est, color=_GREEN, linewidth=1.8, linestyle="--", label="RR kąt odtworzony po awarii")
+    ax.plot(t_est, a_est, color=_GREEN, linewidth=1.8, linestyle="--", label="RR kąt odtworzony (model)")
     ax.set_ylabel("Kąt RR [deg]")
     ax.set_ylim(-10.0, 370.0)
-    ax.set_title("Odtworzenie kąta 0-360 deg przez całkowanie estymowanej prędkości")
+    ax.set_title("Odtworzony kąt enkodera RR 0-360 deg po awarii STUCK_ZERO (t = 4.0 s)")
     ax.legend(loc="upper right", fontsize=8.5, frameon=True)
+    if ang_mae is not None and ang_rmse is not None:
+        ang_summary_txt = (
+            f"Kąt po awarii (t >= {fault_start_s:.1f} s):\n"
+            f"MAE = {ang_mae:.2f} deg, RMSE = {ang_rmse:.2f} deg"
+        )
+        ax.text(
+            0.015,
+            0.93,
+            ang_summary_txt,
+            transform=ax.transAxes,
+            ha="left",
+            va="top",
+            fontsize=8.5,
+            family="monospace",
+            bbox={"boxstyle": "round,pad=0.4", "facecolor": "white", "edgecolor": _GRAY, "alpha": 0.92},
+        )
 
-    # Panel 3: Estimation error
+    # Panel 2 (MIDDLE): 4 wheel angle increments
+    ax = axes[1]
+    ax.plot(t, d_fl, color=_SKY, linewidth=1.0, alpha=0.45, label="FL (sprawny)")
+    ax.plot(t, d_fr, color=_ORANGE, linewidth=1.1, alpha=0.55, label="FR (sprawny)")
+    ax.plot(t, d_rl, color=_PURPLE, linewidth=1.0, alpha=0.45, label="RL (sprawny)")
+    ax.plot(t, d_rr_meas, color=_VERMILION, linewidth=1.5, linestyle=":", label="RR uszkodzony enkoder")
+    ax.plot(t, d_rr_true, color=_DARK, linewidth=2.2, label="RR przyrost prawdziwy")
+    ax.plot(t, est_d_rr, color=_GREEN, linewidth=1.9, linestyle="--", label="RR estymowany (model)")
+    ax.set_ylabel("Przyrost kąta [deg/krok]")
+    ax.set_title("Przebieg przyrostu kąta 4 kół w slalomie [deg/krok] (50 Hz)")
+    ax.legend(loc="lower left", ncol=3, fontsize=8.5, frameon=True)
+
+    # Panel 3 (BOTTOM): Estimation error
     ax = axes[2]
     ax.plot(t, base_err, color=_ORANGE, linewidth=1.2, alpha=0.8, label="Baseline (kopia FR -> RR)")
     ax.plot(t, model_err, color=_BLUE, linewidth=1.6, label="Estymator sieciowy")
     ax.axhline(0.0, color=_DARK, linewidth=0.9, linestyle=":")
     ax.set_xlabel("Czas [s]")
-    ax.set_ylabel("Błąd RR [rad/s]")
-    ax.set_title("Błąd estymacji prędkości po awarii enkodera")
+    ax.set_ylabel("Błąd RR [deg/krok]")
+    ax.set_title("Błąd estymacji przyrostu kąta RR po awarii enkodera")
     ax.legend(loc="upper left", fontsize=8.5, frameon=True)
 
     summary_txt = (
-        f"Po awarii (t >= {fault_start_s:.1f} s):\n"
-        f"Model:    RMSE = {model_rmse:.3f}, MAE = {model_mae:.3f} rad/s\n"
-        f"Baseline: RMSE = {base_rmse:.3f}, MAE = {base_mae:.3f} rad/s"
+        f"Po awarii (t >= {fault_start_s:.1f} s, 1 krok {cfg.encoder_bits}-bit = {lsb_12:.3f} deg):\n"
+        f"Model:    RMSE = {model_rmse:.3f}, MAE = {model_mae:.3f} deg/krok\n"
+        f"Baseline: RMSE = {base_rmse:.3f}, MAE = {base_mae:.3f} deg/krok"
     )
     ax.text(
         0.985,
@@ -396,7 +434,12 @@ def plot_closed_loop_pid_recovery(
 ) -> Path:
     """Compare healthy, blind PID, and fallback-estimator closed-loop runs after STUCK_ZERO."""
     cfg = config or RoverConfig()
-    estimator_fn = make_online_estimator_fn(model, normalizer, window_size=window_size)
+    estimator_fn = make_online_estimator_fn(
+        model,
+        normalizer,
+        window_size=window_size,
+        dt_s=cfg.dt_s,
+    )
 
     common_kwargs: dict[str, Any] = {
         "duration_s": 10.0,
@@ -449,7 +492,7 @@ def plot_closed_loop_pid_recovery(
     ax.plot(t, w_blind, color=_VERMILION, linewidth=1.8, label="Ślepy PID (bez estymatora)")
     ax.plot(t, w_rec, color=_GREEN, linewidth=1.9, linestyle="--", label="PID + estymator sieciowy")
     ax.set_ylabel("Prędkość RR [rad/s]")
-    ax.set_title("Zamknięta pętla PID po awarii STUCK_ZERO (t = 4.0 s)")
+    ax.set_title("Uproszczona pętla PID (poglądowo): prędkość z różniczki estymowanego kąta")
     ax.legend(loc="upper left", ncol=2, fontsize=8.5, frameon=True)
 
     # Panel 2: PID control output
@@ -560,9 +603,19 @@ def plot_benchmark_and_learning_curves(
             label=f"Baseline FR->RR ({base_rmse:.4f})",
         )
 
+    lsb_12 = 360.0 / 4096.0
+    max_val = max(max_val, lsb_12)
+    ax_bar.axhline(
+        lsb_12,
+        color=_GRAY,
+        linestyle=":",
+        linewidth=1.4,
+        label=f"Krok kwantyzacji 12-bit ({lsb_12:.3f})",
+    )
+
     ax_bar.set_xticks(x)
     ax_bar.set_xticklabels(models)
-    ax_bar.set_ylabel("Test RMSE [rad/s]")
+    ax_bar.set_ylabel("Test RMSE [deg/krok]")
     ax_bar.set_ylim(0.0, max_val * 1.25 if max_val > 0.0 else 0.2)
     ax_bar.set_title("Porównanie architektur i zestawów cech")
     ax_bar.legend(loc="upper right", fontsize=8.0, frameon=True)
@@ -577,15 +630,28 @@ def plot_benchmark_and_learning_curves(
         elif histories:
             resolved_key = next(iter(histories.keys()))
 
+    feat_tag_map = {
+        "F1_encoders_only": "F1",
+        "F2_encoders_cmd": "F2",
+        "F3_full_control": "F3",
+    }
+
     if resolved_key is not None and resolved_key in histories:
         best_hist = histories[resolved_key]
+        if "__" in resolved_key:
+            best_model_name, best_feat_name = resolved_key.split("__", maxsplit=1)
+        else:
+            best_model_name, best_feat_name = resolved_key, ""
+        best_feat_tag = feat_tag_map.get(best_feat_name, best_feat_name)
+        best_prefix = f"{best_model_name} ({best_feat_tag})" if best_feat_tag else best_model_name
+
         epochs = np.arange(1, len(best_hist["train_rmse"]) + 1)
         ax_curve.plot(
             epochs,
             best_hist["train_rmse"],
             color=_BLUE,
             linewidth=1.9,
-            label=f"{resolved_key.replace('__', ' + ')} (train)",
+            label=f"{best_prefix}: trening (train)",
         )
         ax_curve.plot(
             epochs,
@@ -593,22 +659,30 @@ def plot_benchmark_and_learning_curves(
             color=_GREEN,
             linewidth=1.9,
             linestyle="--",
-            label=f"{resolved_key.replace('__', ' + ')} (val)",
+            label=f"{best_prefix}: walidacja (val)",
         )
         best_ep_idx = int(np.argmin(best_hist["val_rmse"])) + 1
         best_ep_val = float(min(best_hist["val_rmse"]))
+        ax_curve.plot(
+            [best_ep_idx],
+            [best_ep_val],
+            marker="o",
+            markersize=6.5,
+            color=_GREEN,
+            markeredgecolor=_DARK,
+            zorder=5,
+        )
         ax_curve.axvline(
             best_ep_idx,
             color=_GRAY,
             linestyle=":",
             linewidth=1.3,
-            label=f"Early stopping (epoka {best_ep_idx}, val={best_ep_val:.4f})",
+            label=f"Early stopping {best_model_name} (ep. {best_ep_idx}, val={best_ep_val:.4f})",
         )
 
         # Contrast against SingleStepMLP on the same feature set if present
-        feat_suffix = resolved_key.split("__", maxsplit=1)[-1]
-        contrast_key = f"SingleStepMLP__{feat_suffix}"
-        if contrast_key != resolved_key and contrast_key in histories:
+        contrast_key = f"SingleStepMLP__{best_feat_name}" if best_feat_name else ""
+        if contrast_key and contrast_key != resolved_key and contrast_key in histories:
             c_hist = histories[contrast_key]
             c_epochs = np.arange(1, len(c_hist["val_rmse"]) + 1)
             ax_curve.plot(
@@ -618,12 +692,15 @@ def plot_benchmark_and_learning_curves(
                 linewidth=1.5,
                 linestyle="-.",
                 alpha=0.9,
-                label=f"SingleStepMLP + {feat_suffix} (val)",
+                label=f"SingleStepMLP ({best_feat_tag}): walidacja (val)",
             )
+        curve_title = f"Krzywe uczenia: {best_prefix} train vs val"
+    else:
+        curve_title = "Krzywe uczenia (train vs val)"
 
     ax_curve.set_xlabel("Epoka")
-    ax_curve.set_ylabel("RMSE [rad/s]")
-    ax_curve.set_title("Krzywe uczenia (train vs val)")
+    ax_curve.set_ylabel("RMSE [deg/krok]")
+    ax_curve.set_title(curve_title)
     ax_curve.legend(loc="upper right", fontsize=8.0, frameon=True)
     _style_axes(ax_curve)
 

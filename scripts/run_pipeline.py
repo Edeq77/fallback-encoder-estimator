@@ -41,6 +41,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--dpi", type=int, default=300)
     parser.add_argument(
+        "--encoder-bits",
+        type=int,
+        default=12,
+        help="Encoder resolution in bits (e.g. 8, 12, 14).",
+    )
+    parser.add_argument(
+        "--angle-noise-deg",
+        type=float,
+        default=0.05,
+        help="Gaussian white noise std on wheel angle in degrees.",
+    )
+    parser.add_argument(
         "--skip-data",
         action="store_true",
         help="Reuse existing train/val/test CSV files in <output-dir>/data.",
@@ -63,7 +75,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     out_dir: Path = args.output_dir
     data_dir = out_dir / "data"
-    rover_cfg = RoverConfig()
+    rover_cfg = RoverConfig(
+        encoder_bits=args.encoder_bits,
+        angle_noise_deg=args.angle_noise_deg,
+    )
 
     if args.quick:
         args.n_train = 6
@@ -88,7 +103,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(
                 f"[1/3] Generating synthetic episodes ({args.n_train}/{args.n_val}/{args.n_test}, "
-                f"{args.duration_s:.1f} s each) -> {data_dir}"
+                f"{args.duration_s:.1f} s each, bits={rover_cfg.encoder_bits}, "
+                f"noise={rover_cfg.angle_noise_deg:.3f} deg) -> {data_dir}"
             )
             csv_paths = generate_and_save_dataset(
                 output_dir=data_dir,
@@ -124,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(
             f"Best model: {best_res.model_name} + {best_res.feature_set} | "
-            f"test_rmse={best_res.test_rmse:.4f} rad/s | device={best_res.device} | "
+            f"test_rmse={best_res.test_rmse:.4f} deg/step | device={best_res.device} | "
             f"onnx={onnx_path}"
         )
         print(metrics_df[["model", "feature_set", "test_rmse", "test_mae"]].to_string(index=False))

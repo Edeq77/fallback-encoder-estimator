@@ -15,31 +15,31 @@ from torch.utils.data import Dataset
 from .synthetic import generate_multi_episode_runs
 from .types import RoverConfig, WheelTelemetryStep
 
-TARGET_COL = "true_w_rr"
+TARGET_COL = "true_delta_angle_rr_deg"
 
 FEATURE_SETS: dict[str, list[str]] = {
     "F1_encoders_only": [
-        "meas_w_fl",
-        "meas_w_fr",
-        "meas_w_rl",
+        "meas_delta_angle_fl_deg",
+        "meas_delta_angle_fr_deg",
+        "meas_delta_angle_rl_deg",
     ],
     "F2_encoders_cmd": [
-        "meas_w_fl",
-        "meas_w_fr",
-        "meas_w_rl",
+        "meas_delta_angle_fl_deg",
+        "meas_delta_angle_fr_deg",
+        "meas_delta_angle_rl_deg",
         "cmd_linear_mps",
         "cmd_angular_rps",
     ],
     "F3_full_control": [
-        "meas_w_fl",
-        "meas_w_fr",
-        "meas_w_rl",
+        "meas_delta_angle_fl_deg",
+        "meas_delta_angle_fr_deg",
+        "meas_delta_angle_rl_deg",
         "cmd_linear_mps",
         "cmd_angular_rps",
         "pid_u_fl",
         "pid_u_fr",
         "pid_u_rl",
-        "target_w_rr",
+        "target_delta_angle_rr_deg",
     ],
 }
 
@@ -47,6 +47,8 @@ FORBIDDEN_FEATURE_COLS: frozenset[str] = frozenset(
     {
         "true_w_rr",
         "meas_w_rr",
+        "true_delta_angle_rr_deg",
+        "meas_delta_angle_rr_deg",
         "pid_u_rr",
         "true_angle_rr_deg",
         "quant_angle_rr_deg",
@@ -101,6 +103,18 @@ def steps_to_dataframe(steps: Sequence[WheelTelemetryStep]) -> pd.DataFrame:
                 "quant_angle_fr_deg": step.quantized_angle_deg[1],
                 "quant_angle_rl_deg": step.quantized_angle_deg[2],
                 "quant_angle_rr_deg": step.quantized_angle_deg[3],
+                "target_delta_angle_fl_deg": step.target_delta_angle_deg[0],
+                "target_delta_angle_fr_deg": step.target_delta_angle_deg[1],
+                "target_delta_angle_rl_deg": step.target_delta_angle_deg[2],
+                "target_delta_angle_rr_deg": step.target_delta_angle_deg[3],
+                "true_delta_angle_fl_deg": step.true_delta_angle_deg[0],
+                "true_delta_angle_fr_deg": step.true_delta_angle_deg[1],
+                "true_delta_angle_rl_deg": step.true_delta_angle_deg[2],
+                "true_delta_angle_rr_deg": step.true_delta_angle_deg[3],
+                "meas_delta_angle_fl_deg": step.measured_delta_angle_deg[0],
+                "meas_delta_angle_fr_deg": step.measured_delta_angle_deg[1],
+                "meas_delta_angle_rl_deg": step.measured_delta_angle_deg[2],
+                "meas_delta_angle_rr_deg": step.measured_delta_angle_deg[3],
                 "pid_u_fl": step.pid_outputs[0],
                 "pid_u_fr": step.pid_outputs[1],
                 "pid_u_rl": step.pid_outputs[2],
@@ -211,11 +225,11 @@ class FeatureNormalizer:
         return ((x.astype(np.float32) - self.mean) / self.std).astype(np.float32)
 
     def transform_y(self, y: np.ndarray) -> np.ndarray:
-        """Standardize target angular velocity."""
+        """Standardize target angle increment (deg/step)."""
         return ((y.astype(np.float32) - self.target_mean) / self.target_std).astype(np.float32)
 
     def inverse_transform_y(self, y_norm: np.ndarray | float) -> np.ndarray | float:
-        """Convert normalized model prediction back to rad/s."""
+        """Convert normalized model prediction back to deg/step."""
         return y_norm * self.target_std + self.target_mean
 
     def to_dict(self) -> dict[str, Any]:

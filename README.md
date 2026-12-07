@@ -1,12 +1,11 @@
 # Fallback Encoder Estimator
 
-Estymacja prędkości obrotowej i przyrostu kąta uszkodzonego enkodera prawego tylnego koła (`RR`) w 4-kołowym napędzie różnicowym (`FL`, `FR`, `RL`, `RR`).
+Estymacja przyrostu kąta i odtwarzanie kąta 0-360 stopni uszkodzonego enkodera prawego tylnego koła (`RR`) w 4-kołowym napędzie różnicowym (`FL`, `FR`, `RL`, `RR`).
 
-## Dane wejściowe
+## Dane wejściowe i wyjście modelu
 
-- odczyty 3 pozostałych sprawnych enkoderów (`FL`, `FR`, `RL`),
-- zadane komendy sterujące (`cmd_linear_mps`, `cmd_angular_rps`, `target_w_rr`),
-- wyjścia regulatorów PID ze sprawnych kół (`pid_u_fl`, `pid_u_fr`, `pid_u_rl`).
+- wejście: przyrosty kąta z 3 sprawnych enkoderów 12-bitowych (`FL`, `FR`, `RL` w `[deg/krok]` po przejściu przez zero), zadane komendy sterujące (`cmd_linear_mps`, `cmd_angular_rps`, `target_delta_angle_rr_deg`) oraz opcjonalnie wyjścia regulatorów PID sprawnych kół (`pid_u_fl`, `pid_u_fr`, `pid_u_rl`),
+- wyjście: estymowany przyrost kąta koła `RR` na krok pętli `50 Hz` (`delta_angle_rr_deg`), z którego odtwarzamy kąt `0-360 deg` przez akumulację modulo oraz prędkość obrotową przez różniczkowanie.
 
 ## Struktura projektu
 
@@ -25,20 +24,20 @@ Estymacja prędkości obrotowej i przyrostu kąta uszkodzonego enkodera prawego 
 
 ## Wyniki benchmarku
 
-Zbiór syntetyczny: 80 epizodów treningowych, 15 walidacyjnych i 15 testowych (po 12 s przy 50 Hz, okno `K = 16` kroków = 0.32 s). Model `RecurrentGRU` na zestawie `F2_encoders_cmd` (3 777 parametrów) uzyskał najniższy błąd na zbiorze walidacyjnym i został wyeksportowany do ONNX (zgodność z `onnxruntime`: `max_abs_diff = 7.15e-07`).
+Zbiór syntetyczny: 80 epizodów treningowych, 15 walidacyjnych i 15 testowych (po 12 s przy 50 Hz, enkoder 12-bitowy o kroku 0.088 deg, szum 0.05 deg, okno `K = 16` kroków = 0.32 s). Model `RecurrentGRU` na zestawie `F2_encoders_cmd` (3 777 parametrów) uzyskał najniższy błąd na zbiorze walidacyjnym (`test_rmse = 0.0713 deg/krok`, poniżej rozdzielczości 1 bitu enkodera `0.088 deg`) i został wyeksportowany do ONNX (zgodność z `onnxruntime`: `max_abs_diff = 7.15e-07`, czas CPU `0.60 ms` na próbkę).
 
-| Model | Zestaw cech | Parametry | `test_rmse` [rad/s] | `test_mae` [rad/s] | `test_max_error` [rad/s] |
+| Model | Zestaw cech | Parametry | `test_rmse` [deg/krok] | `test_mae` [deg/krok] | `test_max_error` [deg/krok] |
 |---|---|---:|---:|---:|---:|
-| `RecurrentGRU` | `F2_encoders_cmd` | 3 777 | 0.0622 | 0.0487 | 0.2966 |
-| `RecurrentGRU` | `F3_full_control` | 4 161 | 0.0624 | 0.0493 | 0.2640 |
-| `WindowMLP` | `F3_full_control` | 11 393 | 0.0632 | 0.0498 | 0.3606 |
-| `WindowMLP` | `F2_encoders_cmd` | 7 297 | 0.0671 | 0.0523 | 0.4178 |
-| `RecurrentGRU` | `F1_encoders_only` | 3 585 | 0.0707 | 0.0557 | 0.3450 |
-| `WindowMLP` | `F1_encoders_only` | 5 249 | 0.0712 | 0.0559 | 0.3579 |
-| `SingleStepMLP` | `F3_full_control` | 2 753 | 0.0898 | 0.0712 | 0.3485 |
-| `SingleStepMLP` | `F2_encoders_cmd` | 2 497 | 0.0971 | 0.0760 | 0.4154 |
-| `SingleStepMLP` | `F1_encoders_only` | 2 369 | 0.1395 | 0.1105 | 0.5691 |
-| `Baseline_Copy_FR_to_RR` | `FR_only` | 0 | 0.1400 | 0.1110 | 0.5772 |
+| `RecurrentGRU` | `F2_encoders_cmd` | 3 777 | 0.0713 | 0.0558 | 0.3399 |
+| `RecurrentGRU` | `F3_full_control` | 4 161 | 0.0715 | 0.0564 | 0.3026 |
+| `WindowMLP` | `F3_full_control` | 11 393 | 0.0733 | 0.0578 | 0.3962 |
+| `WindowMLP` | `F2_encoders_cmd` | 7 297 | 0.0768 | 0.0598 | 0.4796 |
+| `RecurrentGRU` | `F1_encoders_only` | 3 585 | 0.0810 | 0.0639 | 0.3953 |
+| `WindowMLP` | `F1_encoders_only` | 5 249 | 0.0820 | 0.0645 | 0.4098 |
+| `SingleStepMLP` | `F3_full_control` | 2 753 | 0.1032 | 0.0816 | 0.4151 |
+| `SingleStepMLP` | `F2_encoders_cmd` | 2 497 | 0.1117 | 0.0876 | 0.4689 |
+| `SingleStepMLP` | `F1_encoders_only` | 2 369 | 0.1598 | 0.1266 | 0.6525 |
+| `Baseline_Copy_FR_to_RR` | `FR_only` | 0 | 0.1604 | 0.1272 | 0.6614 |
 
 ## Wykresy
 
@@ -46,25 +45,25 @@ Skrypt `scripts/run_pipeline.py` generuje świeże wykresy PNG (`300 DPI`) w kat
 
 ### 1. Kwantyzacja bitowa i szum
 
-Porównanie rozdzielczości 8 bitów i 12 bitów oraz wpływu szumu pomiarowego na kąt 0-360 stopni i wyznaczaną z niego prędkość obrotową.
+Porównanie rozdzielczości 8 bitów i 12 bitów oraz wpływu szumu pomiarowego na kąt 0-360 stopni i wyznaczany z niego przyrost na krok.
 
-![Wpływ rozdzielczości bitowej enkodera na pomiar kąta i prędkości](assets/plots/01_quantization_and_noise.png)
+![Wpływ rozdzielczości bitowej enkodera na pomiar kąta i przyrostu](assets/plots/01_quantization_and_noise.png)
 
-### 2. Estymacja prędkości i kąta po awarii enkodera RR
+### 2. Odtworzenie kąta i przyrostu po awarii enkodera RR
 
-Przebieg 4 kół w slalomie, awaria `STUCK_ZERO` od `t = 4.0 s`, odtworzenie prędkości przez `RecurrentGRU` oraz całkowanie kąta 0-360 stopni na tle kopiowania `FR -> RR`.
+Odtworzenie kąta 0-360 stopni po awarii `STUCK_ZERO` od `t = 4.0 s` (`MAE = 1.01 deg`), przebieg przyrostów 4 kół w slalomie oraz błąd estymacji przez `RecurrentGRU` na tle kopiowania `FR -> RR`.
 
-![Przebieg 4 kół i estymacja prędkości uszkodzonego enkodera RR](assets/plots/02_wheel_estimation_comparison.png)
+![Odtworzenie kąta i przyrostu uszkodzonego enkodera RR](assets/plots/02_wheel_estimation_comparison.png)
 
-### 3. Zamknięta pętla PID po awarii STUCK_ZERO
+### 3. Uproszczona pętla PID po awarii STUCK_ZERO
 
-Zachowanie regulatora PID w pętli zamkniętej: ślepy PID wpada w nasycenie `+1.0`, natomiast PID wsparty estymatorem utrzymuje zadaną trajektorię koła `RR`.
+Zachowanie uproszczonego regulatora PID w pętli zamkniętej przy zasileniu prędkością z różniczki estymowanego kąta: ślepy PID wpada w nasycenie `+1.0`, natomiast PID wsparty estymatorem utrzymuje zadaną trajektorię koła `RR`.
 
 ![Zamknięta pętla PID po awarii STUCK_ZERO](assets/plots/03_closed_loop_pid_recovery.png)
 
 ### 4. Benchmark architektur, zestawów cech i krzywe uczenia
 
-Zestawienie `test_rmse` dla wszystkich architektur i zestawów cech na tle linii bazowej `FR -> RR` oraz krzywe uczenia z punktem early stopping.
+Zestawienie `test_rmse` `[deg/krok]` dla wszystkich architektur i zestawów cech na tle linii bazowej `FR -> RR` i kroku 12-bitowego `0.088 deg` oraz krzywe uczenia z punktem early stopping.
 
 ![Benchmark modeli i przebieg treningu](assets/plots/04_benchmark_features_and_models.png)
 

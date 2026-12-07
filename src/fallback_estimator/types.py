@@ -41,6 +41,23 @@ class RoverConfig:
     encoder_bits: int = 12
     angle_noise_deg: float = 0.05
 
+    def __post_init__(self) -> None:
+        if (
+            self.wheel_radius_m <= 0.0
+            or self.track_width_m <= 0.0
+            or self.effective_track_scale <= 0.0
+            or self.dt_s <= 0.0
+            or self.max_wheel_radps <= 0.0
+            or self.pid_u_limit <= 0.0
+        ):
+            raise ValueError("Physical and PID limit parameters in RoverConfig must be > 0")
+        if self.encoder_bits < 1:
+            raise ValueError("encoder_bits must be >= 1")
+        if self.angle_noise_deg < 0.0:
+            raise ValueError("angle_noise_deg must be >= 0")
+        if len(self.motor_tau_wheels_s) != 4 or any(tau <= 0.0 for tau in self.motor_tau_wheels_s):
+            raise ValueError("motor_tau_wheels_s must contain 4 positive time constants")
+
 
 @dataclass(frozen=True, slots=True)
 class WheelTelemetryStep:
@@ -54,6 +71,9 @@ class WheelTelemetryStep:
     measured_wheel_radps: tuple[float, float, float, float]
     true_angle_deg: tuple[float, float, float, float]
     quantized_angle_deg: tuple[float, float, float, float]
+    target_delta_angle_deg: tuple[float, float, float, float]
+    true_delta_angle_deg: tuple[float, float, float, float]
+    measured_delta_angle_deg: tuple[float, float, float, float]
     pid_outputs: tuple[float, float, float, float]
     imu_yaw_rps: float
     faulty_wheel_idx: int | None = None

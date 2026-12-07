@@ -1,7 +1,7 @@
 [project]
 name = "fallback-encoder-estimator"
 version = "0.1.0"
-description = "Fallback wheel encoder velocity estimator for a 4-wheel skid-steer rover"
+description = "Fallback wheel encoder angle increment estimator for a 4-wheel skid-steer rover"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

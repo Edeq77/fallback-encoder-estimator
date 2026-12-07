@@ -25,9 +25,15 @@ def test_feature_sets_have_no_leakage() -> None:
         assert FORBIDDEN_FEATURE_COLS.isdisjoint(cols), f"Leakage in {name}"
         validate_feature_cols(cols)
 
-    for forbidden in ("pid_u_rr", "meas_w_rr", "true_w_rr"):
+    for forbidden in (
+        "pid_u_rr",
+        "meas_w_rr",
+        "true_w_rr",
+        "meas_delta_angle_rr_deg",
+        "true_delta_angle_rr_deg",
+    ):
         with pytest.raises(ValueError):
-            validate_feature_cols(["meas_w_fl", forbidden])
+            validate_feature_cols(["meas_delta_angle_fl_deg", forbidden])
 
 
 def test_generate_and_save_dataset_run_level_split(tmp_path: Path) -> None:
@@ -66,9 +72,9 @@ def test_load_clean_dataframe_drops_nan_in_required_cols_only(tmp_path: Path) ->
             "episode_id": [0, 0, 0],
             "step_idx": [0, 1, 2],
             "faulty_wheel_idx": [np.nan, np.nan, 3.0],
-            "meas_w_fl": [1.0, np.nan, 3.0],
-            "meas_w_fr": [1.0, 2.0, 3.0],
-            "meas_w_rl": [1.0, 2.0, 3.0],
+            "meas_delta_angle_fl_deg": [1.0, np.nan, 3.0],
+            "meas_delta_angle_fr_deg": [1.0, 2.0, 3.0],
+            "meas_delta_angle_rl_deg": [1.0, 2.0, 3.0],
             TARGET_COL: [1.0, 2.0, 3.0],
         }
     )
@@ -148,19 +154,22 @@ def test_load_clean_dataframe_check_leakage_flag(tmp_path: Path) -> None:
     csv_path = tmp_path / "sample.csv"
     df = pd.DataFrame(
         {
-            "meas_w_fl": [1.0, 2.0],
-            "meas_w_rr": [1.1, 2.1],
+            "meas_delta_angle_fl_deg": [1.0, 2.0],
+            "meas_delta_angle_rr_deg": [1.1, 2.1],
             TARGET_COL: [1.0, 2.0],
         }
     )
     df.to_csv(csv_path, index=False)
 
     with pytest.raises(ValueError):
-        load_clean_dataframe(csv_path, required_cols=["meas_w_fl", "meas_w_rr", TARGET_COL])
+        load_clean_dataframe(
+            csv_path,
+            required_cols=["meas_delta_angle_fl_deg", "meas_delta_angle_rr_deg", TARGET_COL],
+        )
 
     loaded = load_clean_dataframe(
         csv_path,
-        required_cols=["meas_w_fl", "meas_w_rr", TARGET_COL],
+        required_cols=["meas_delta_angle_fl_deg", "meas_delta_angle_rr_deg", TARGET_COL],
         check_leakage=False,
     )
     assert len(loaded) == 2
